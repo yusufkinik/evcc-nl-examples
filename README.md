@@ -28,6 +28,9 @@ during the most expensive hours of the day.
 published ones: official prices are used as long as they are known, a forecast only fills the gap after them. I use Tibber and
 the EPEX Predictor by batzill, and the formula reproduces Tibber's price build-up (VAT, energy tax, fee). The same idea works
 with any price source: change the source and adapt the formula to your own supplier.
+*Note:* evcc ≥ 0.320 also has a built-in `merged` tariff (primary + secondary, e.g. real prices + forecast). Use that if your
+forecast source already delivers all-in prices or you can configure the fees there; this custom version is mainly useful when
+you need a supplier-specific price formula.
 
 **4. Home Assistant automation.** evcc cannot set a loadpoint's price limit relative to the day's prices (for example "the cheapest
 25 %") by itself, so this runs in Home Assistant for now. If evcc adds a relative/percentile limit, this automation is no longer needed.
@@ -35,8 +38,7 @@ with any price source: change the source and adapt the formula to your own suppl
 ### Ideas for upstream evcc
 - Optional advanced modes in the `luxtronik` template (surplus-following boost, soft dim, DHW block, measured heating need).
 - Heat pumps planned by the optimizer, like EV charging.
-- A relative price limit (percentile of the coming 24 h) for loadpoints.
-- A built-in "official prices + forecast" tariff combination.
+- A relative price limit (percentile of the coming 24 h) for loadpoints: requested in [evcc#37112](https://github.com/evcc-io/evcc/issues/37112).
 
 ## Setup
 1. Enable the SHI on the heat pump: SERVICE → Systemsteuerung → Konnektivität → Smart-Home-Interface (SW ≥ V3.90.1).
