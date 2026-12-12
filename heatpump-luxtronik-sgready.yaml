@@ -1,0 +1,608 @@
+# Luxtronik 2.1 heat pump (Alpha Innotec, Novelan, ...) as evcc "sgready" heat pump charger
+# via the Luxtronik Smart-Home-Interface (SHI, Modbus TCP, SW >= V3.90.1).
+# Strategy: "solar surplus + cheap hours + expensive hours"
+#
+# Works together with:
+#   - hems-dim-expensive-hours.yaml  (evcc custom HEMS: dims in the most expensive 25% of the day)
+#   - a daily job that sets this loadpoint's smartCostLimit (EUR/kWh) to the cheapest-25% price
+#     (example: home-assistant/automation-cheapest-25-limit.yaml). Loadpoint mode: Smart.
+#
+# normal : heating follows its own heating curve, DHW its own setting (no SHI override)
+# boost  : solar surplus -> DHW +3.0 K, power softly limited to the surplus (LPC soft limit 10040=1, 10041)
+#          cheap block (price <= limit for >= 1 h): DHW +3.0 K; if heating is needed also heating +1.5 K (preheat)
+#          single cheap quarters (< 1 h): nothing extra (saves compressor starts)
+#          NEGATIVE price: DHW +8.0 K, and heating +2.0 K if heating is needed
+#          price boosts use NO power limit (it would throttle the electric heater during a legionella run)
+#          "heating needed" = 24 h outdoor average < 12 C (10109) and room < 23 C (10106; unreadable = ignored)
+# dim    : heating -2.0 K; DHW blocked (10051) only if the tank is within 5 K of its setpoint
+# energy : 10310 int32 (total since start of recording, kWh/10)
+#
+# Replace <HEATPUMP_IP> with your heat pump's IP, and "Heat pump" (LIMIT jq) with your loadpoint title.
+# Tune: 12.0 C (TB < 120), 23.0 C (TR < 230), offsets in the cases below.
+type: sgready
+features:
+  - continuous
+  - heating
+  - integrateddevice
+  - switchdevice
+getmode:
+  source: go
+  script: |
+    res := 2
+    switch {
+    case HEAT == 2 && HOFF < 0: res = 1 // heating lowered = expensive hours
+    case WW > 0: res = 3                // boost (solar, cheap or negative price)
+    }
+    res
+  in:
+    - name: HEAT
+      type: int
+      config:
+        source: modbus
+        uri: <HEATPUMP_IP>:502
+        rtu: false
+        id: 1
+        timeout: 10s
+        register:
+          address: 10000
+          type: holding
+          encoding: uint16
+    - name: HOFF
+      type: int
+      config:
+        source: modbus
+        uri: <HEATPUMP_IP>:502
+        rtu: false
+        id: 1
+        timeout: 10s
+        register:
+          address: 10002
+          type: holding
+          encoding: int16
+    - name: WW
+      type: int
+      config:
+        source: modbus
+        uri: <HEATPUMP_IP>:502
+        rtu: false
+        id: 1
+        timeout: 10s
+        register:
+          address: 10005
+          type: holding
+          encoding: uint16
+setmode:
+  source: switch
+  switch:
+    - case: 1 # dim = expensive hours
+      set:
+        source: sequence
+        set:
+        - source: const
+          value: 0 # LPC no limit
+          set:
+            source: modbus
+            uri: <HEATPUMP_IP>:502
+            rtu: false
+            id: 1
+            timeout: 10s
+            register:
+              address: 10040
+              type: writesingle
+              encoding: uint16
+        - source: const
+          value: -20 # heating offset -2.0 K
+          set:
+            source: modbus
+            uri: <HEATPUMP_IP>:502
+            rtu: false
+            id: 1
+            timeout: 10s
+            register:
+              address: 10002
+              type: writesingle
+              encoding: int16
+        - source: const
+          value: 2 # heating mode offset
+          set:
+            source: modbus
+            uri: <HEATPUMP_IP>:502
+            rtu: false
+            id: 1
+            timeout: 10s
+            register:
+              address: 10000
+              type: writesingle
+              encoding: uint16
+        - source: const
+          value: 0 # DHW: no SHI override
+          set:
+            source: modbus
+            uri: <HEATPUMP_IP>:502
+            rtu: false
+            id: 1
+            timeout: 10s
+            register:
+              address: 10005
+              type: writesingle
+              encoding: uint16
+        - source: go # block DHW only if the tank is (nearly) at temperature
+          script: |
+            res := 0
+            if T >= SP-50 && T < 1000 {
+              res = 1
+            }
+            res
+          in:
+            - name: T # current DHW tank temperature (C/10)
+              type: int
+              config:
+                source: modbus
+                uri: <HEATPUMP_IP>:502
+                rtu: false
+                id: 1
+                timeout: 10s
+                register:
+                  address: 10120
+                  type: input
+                  encoding: int16
+            - name: SP # resulting DHW setpoint (C/10)
+              type: int
+              config:
+                source: modbus
+                uri: <HEATPUMP_IP>:502
+                rtu: false
+                id: 1
+                timeout: 10s
+                register:
+                  address: 10121
+                  type: input
+                  encoding: uint16
+          out:
+            - name: block
+              type: int
+              config:
+                source: modbus
+                uri: <HEATPUMP_IP>:502
+                rtu: false
+                id: 1
+                timeout: 10s
+                register:
+                  address: 10051
+                  type: writesingle
+                  encoding: uint16
+    - case: 2 # normal
+      set:
+        source: sequence
+        set:
+        - source: const
+          value: 0 # LPC no limit
+          set:
+            source: modbus
+            uri: <HEATPUMP_IP>:502
+            rtu: false
+            id: 1
+            timeout: 10s
+            register:
+              address: 10040
+              type: writesingle
+              encoding: uint16
+        - source: const
+          value: 0 # heating: no SHI override, own heating curve
+          set:
+            source: modbus
+            uri: <HEATPUMP_IP>:502
+            rtu: false
+            id: 1
+            timeout: 10s
+            register:
+              address: 10000
+              type: writesingle
+              encoding: uint16
+        - source: const
+          value: 0 # DHW: no SHI override
+          set:
+            source: modbus
+            uri: <HEATPUMP_IP>:502
+            rtu: false
+            id: 1
+            timeout: 10s
+            register:
+              address: 10005
+              type: writesingle
+              encoding: uint16
+        - source: const
+          value: 0 # DHW not blocked
+          set:
+            source: modbus
+            uri: <HEATPUMP_IP>:502
+            rtu: false
+            id: 1
+            timeout: 10s
+            register:
+              address: 10051
+              type: writesingle
+              encoding: uint16
+    - case: 3 # boost = solar surplus, cheap hours or negative price
+      set:
+        source: sequence
+        set:
+        - source: const
+          value: 0 # DHW not blocked
+          set:
+            source: modbus
+            uri: <HEATPUMP_IP>:502
+            rtu: false
+            id: 1
+            timeout: 10s
+            register:
+              address: 10051
+              type: writesingle
+              encoding: uint16
+        - source: const
+          value: 0 # LPC off first; only the solar-surplus boost enables the soft limit (see case 0)
+          set:
+            source: modbus
+            uri: <HEATPUMP_IP>:502
+            rtu: false
+            id: 1
+            timeout: 10s
+            register:
+              address: 10040
+              type: writesingle
+              encoding: uint16
+        - source: const
+          value: 2 # DHW mode offset
+          set:
+            source: modbus
+            uri: <HEATPUMP_IP>:502
+            rtu: false
+            id: 1
+            timeout: 10s
+            register:
+              address: 10005
+              type: writesingle
+              encoding: uint16
+        - source: go
+          script: |
+            // heating needed = outdoor 24 h average below 12.0 C (heat pump sensor, 10109)
+            // and the room (room thermostat, 10106) not already at 23.0 C or warmer (unreadable = ignore)
+            heatingNeeded := TB < 120 && (TR >= 1000 || TR < 230)
+            cheap := LIMIT > 0 && PRICE <= LIMIT+0.005
+            // only if the cheap block lasts at least 1 h (this + next 3 quarters),
+            // no extra run for a single quarter (saves compressor starts)
+            block := cheap && P1 <= LIMIT+0.005 && P2 <= LIMIT+0.005 && P3 <= LIMIT+0.005
+            res := 0 // boost on solar surplus
+            switch {
+            case PRICE < 0 && heatingNeeded:
+              res = 2 // negative price, heating needed: DHW + heating
+            case PRICE < 0:
+              res = 1 // negative price, no heating needed: DHW only
+            case block && heatingNeeded:
+              res = 3 // cheap block >= 1 h, heating needed: preheat
+            case block:
+              res = 4 // cheap block >= 1 h, no heating needed: DHW only (no power limit)
+            case cheap:
+              res = 5 // cheap but shorter than 1 h: nothing extra (no short run)
+            }
+            res
+          in:
+            - name: TB # outdoor temperature 24 h average (C/10)
+              type: int
+              config:
+                source: modbus
+                uri: <HEATPUMP_IP>:502
+                rtu: false
+                id: 1
+                timeout: 10s
+                register:
+                  address: 10109
+                  type: input
+                  encoding: int16
+            - name: TR # room temperature (C/10)
+              type: int
+              config:
+                source: modbus
+                uri: <HEATPUMP_IP>:502
+                rtu: false
+                id: 1
+                timeout: 10s
+                register:
+                  address: 10106
+                  type: input
+                  encoding: int16
+            - name: PRICE
+              type: float
+              config:
+                source: http
+                uri: http://localhost:7070/api/state
+                jq: .tariffGrid
+            - name: LIMIT
+              type: float
+              config:
+                source: http
+                uri: http://localhost:7070/api/state
+                jq: '[.loadpoints[] | select(.title == "Heat pump") | .smartCostLimit // 0][0] // 0'
+            - name: P1
+              type: float
+              config:
+                source: http
+                uri: http://localhost:7070/api/tariff/planner
+                jq: '.rates[1].value // 99'
+            - name: P2
+              type: float
+              config:
+                source: http
+                uri: http://localhost:7070/api/tariff/planner
+                jq: '.rates[2].value // 99'
+            - name: P3
+              type: float
+              config:
+                source: http
+                uri: http://localhost:7070/api/tariff/planner
+                jq: '.rates[3].value // 99'
+          out:
+            - name: kind
+              type: int
+              config:
+                source: switch
+                switch:
+                - case: 3 # cheap block, heating needed: preheat
+                  set:
+                    source: sequence
+                    set:
+                    - source: const
+                      value: 30 # DHW offset +3.0 K
+                      set:
+                        source: modbus
+                        uri: <HEATPUMP_IP>:502
+                        rtu: false
+                        id: 1
+                        timeout: 10s
+                        register:
+                          address: 10007
+                          type: writesingle
+                          encoding: int16
+                    - source: const
+                      value: 15 # heating offset +1.5 K
+                      set:
+                        source: modbus
+                        uri: <HEATPUMP_IP>:502
+                        rtu: false
+                        id: 1
+                        timeout: 10s
+                        register:
+                          address: 10002
+                          type: writesingle
+                          encoding: int16
+                    - source: const
+                      value: 2 # heating mode offset
+                      set:
+                        source: modbus
+                        uri: <HEATPUMP_IP>:502
+                        rtu: false
+                        id: 1
+                        timeout: 10s
+                        register:
+                          address: 10000
+                          type: writesingle
+                          encoding: uint16
+                - case: 2 # negative price, heating needed
+                  set:
+                    source: sequence
+                    set:
+                    - source: const
+                      value: 80 # DHW offset +8.0 K
+                      set:
+                        source: modbus
+                        uri: <HEATPUMP_IP>:502
+                        rtu: false
+                        id: 1
+                        timeout: 10s
+                        register:
+                          address: 10007
+                          type: writesingle
+                          encoding: int16
+                    - source: const
+                      value: 20 # heating offset +2.0 K
+                      set:
+                        source: modbus
+                        uri: <HEATPUMP_IP>:502
+                        rtu: false
+                        id: 1
+                        timeout: 10s
+                        register:
+                          address: 10002
+                          type: writesingle
+                          encoding: int16
+                    - source: const
+                      value: 2 # heating mode offset
+                      set:
+                        source: modbus
+                        uri: <HEATPUMP_IP>:502
+                        rtu: false
+                        id: 1
+                        timeout: 10s
+                        register:
+                          address: 10000
+                          type: writesingle
+                          encoding: uint16
+                - case: 5 # cheap but shorter than 1 h: no extra run
+                  set:
+                    source: sequence
+                    set:
+                    - source: const
+                      value: 0 # DHW offset 0 (no extra run)
+                      set:
+                        source: modbus
+                        uri: <HEATPUMP_IP>:502
+                        rtu: false
+                        id: 1
+                        timeout: 10s
+                        register:
+                          address: 10007
+                          type: writesingle
+                          encoding: int16
+                    - source: const
+                      value: 0 # heating: no SHI override, own heating curve
+                      set:
+                        source: modbus
+                        uri: <HEATPUMP_IP>:502
+                        rtu: false
+                        id: 1
+                        timeout: 10s
+                        register:
+                          address: 10000
+                          type: writesingle
+                          encoding: uint16
+                - case: 4 # cheap block, no heating needed
+                  set:
+                    source: sequence
+                    set:
+                    - source: const
+                      value: 30 # DHW offset +3.0 K
+                      set:
+                        source: modbus
+                        uri: <HEATPUMP_IP>:502
+                        rtu: false
+                        id: 1
+                        timeout: 10s
+                        register:
+                          address: 10007
+                          type: writesingle
+                          encoding: int16
+                    - source: const
+                      value: 0 # heating: no SHI override, own heating curve
+                      set:
+                        source: modbus
+                        uri: <HEATPUMP_IP>:502
+                        rtu: false
+                        id: 1
+                        timeout: 10s
+                        register:
+                          address: 10000
+                          type: writesingle
+                          encoding: uint16
+                - case: 1 # negative price, no heating needed
+                  set:
+                    source: sequence
+                    set:
+                    - source: const
+                      value: 80 # DHW offset +8.0 K
+                      set:
+                        source: modbus
+                        uri: <HEATPUMP_IP>:502
+                        rtu: false
+                        id: 1
+                        timeout: 10s
+                        register:
+                          address: 10007
+                          type: writesingle
+                          encoding: int16
+                    - source: const
+                      value: 0 # heating: no SHI override, own heating curve
+                      set:
+                        source: modbus
+                        uri: <HEATPUMP_IP>:502
+                        rtu: false
+                        id: 1
+                        timeout: 10s
+                        register:
+                          address: 10000
+                          type: writesingle
+                          encoding: uint16
+                - case: 0 # boost on solar surplus
+                  set:
+                    source: sequence
+                    set:
+                    - source: const
+                      value: 1 # LPC soft limit: power follows the surplus (setmaxpower -> 10041)
+                      set:
+                        source: modbus
+                        uri: <HEATPUMP_IP>:502
+                        rtu: false
+                        id: 1
+                        timeout: 10s
+                        register:
+                          address: 10040
+                          type: writesingle
+                          encoding: uint16
+                    - source: const
+                      value: 30 # DHW offset +3.0 K
+                      set:
+                        source: modbus
+                        uri: <HEATPUMP_IP>:502
+                        rtu: false
+                        id: 1
+                        timeout: 10s
+                        register:
+                          address: 10007
+                          type: writesingle
+                          encoding: int16
+                    - source: const
+                      value: 0 # heating: no SHI override, own heating curve
+                      set:
+                        source: modbus
+                        uri: <HEATPUMP_IP>:502
+                        rtu: false
+                        id: 1
+                        timeout: 10s
+                        register:
+                          address: 10000
+                          type: writesingle
+                          encoding: uint16
+setmaxpower: # W from evcc -> kW/100 in 10041 (only effective with LPC soft limit)
+  source: modbus
+  uri: <HEATPUMP_IP>:502
+  rtu: false
+  id: 1
+  timeout: 10s
+  register:
+    address: 10041
+    type: writesingle
+    encoding: uint16
+  scale: 0.01
+temp:
+  source: modbus
+  uri: <HEATPUMP_IP>:502
+  rtu: false
+  id: 1
+  timeout: 10s
+  register:
+    address: 10120
+    type: input
+    encoding: uint16
+  scale: 0.1
+limittemp:
+  source: modbus
+  uri: <HEATPUMP_IP>:502
+  rtu: false
+  id: 1
+  timeout: 10s
+  register:
+    address: 10121
+    type: input
+    encoding: int16
+  scale: 0.1
+power:
+  source: modbus
+  uri: <HEATPUMP_IP>:502
+  rtu: false
+  id: 1
+  timeout: 10s
+  register:
+    address: 10301
+    type: input
+    encoding: uint16
+  scale: 100
+energy:
+  source: modbus
+  uri: <HEATPUMP_IP>:502
+  rtu: false
+  id: 1
+  timeout: 10s
+  register:
+    address: 10310
+    type: input
+    encoding: int32
+  scale: 0.1

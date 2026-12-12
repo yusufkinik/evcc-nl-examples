@@ -1,0 +1,70 @@
+# evcc custom HEMS ("user-defined integration"): paste the whole content into the YAML field.
+# Two parts:
+#  1. maxconsumptionpower: marks the most expensive moments of the day as "dim". During dim the
+#     heat pump config (heatpump-luxtronik-sgready.yaml) lowers heating by 2 K.
+#  2. curtailedpercent: PV fully off when the current quarter-hour price is negative.
+#
+# Prices: epexprijzen.nl (NL, no token). Only the ORDER of prices matters for dimming, so the supplier
+# in the URL hardly matters (here: tibber = all-in price incl. tax).
+# Dim logic (every minute, over the next 24 h of known prices):
+#  - dim if the current quarter belongs to the most expensive 25 % of the next 24 h
+#  - only if most expensive minus cheapest >= 5 ct
+#  - fewer than 8 h of prices known: don't dim
+# Tune: SHARE (0.25) and MIN_SPREAD (0.05) in the script; productionnominalmax = your PV peak power.
+# NOTE (NL): with net metering ("saldering", ends 2027-01-01) the feed-in price equals the consumer price.
+# After that, curtail at your actual feed-in price instead.
+interval: 60s
+maxconsumptionpower:
+  source: js
+  in:
+    - name: prices
+      type: string
+      config:
+        source: http
+        uri: https://epexprices.nl/api/v1/prices/tibber/quarterly
+        cache: 1h
+        timeout: 30s
+  script: |
+    var SHARE = 0.25, MIN_SPREAD = 0.05;
+    var d = JSON.parse(prices), now = new Date().getTime();
+    var rates = (d.today || []).concat(d.tomorrow || []);
+    var v = [], cur = null;
+    for (var i = 0; i < rates.length; i++) {
+      var t = String(rates[i].t).replace(/([+-]\d\d)(\d\d)$/, "$1:$2");
+      var s = new Date(t).getTime(), e = s + 900000, p = rates[i].price;
+      if (isNaN(s)) continue;
+      if (s <= now && now < e) cur = p;
+      if (e > now && s < now + 86400000) v.push(p);
+    }
+    v.sort(function (a, b) { return a - b; });
+    var res = 0;
+    if (cur !== null && v.length >= 32 && v[v.length - 1] - v[0] >= MIN_SPREAD) {
+      if (cur >= v[Math.floor(v.length * (1 - SHARE))]) res = 100000;
+    }
+    res;
+# --- PV fully off on negative price ---
+# 0 = curtail (PV off), 100 = normal. Your PV/inverter config must act on it.
+# Reads the same prices as the dim part (not evcc's own API: that is not ready yet during startup).
+curtailedpercent:
+  source: js
+  in:
+    - name: prices
+      type: string
+      config:
+        source: http
+        uri: https://epexprices.nl/api/v1/prices/tibber/quarterly
+        cache: 1h
+        timeout: 30s
+  script: |
+    // 0 = curtail (PV off) if the current quarter price is negative, else 100.
+    // With NL net metering your feed-in price equals this price; adjust after 2027-01-01.
+    var d = JSON.parse(prices), now = new Date().getTime();
+    var rates = (d.today || []).concat(d.tomorrow || []);
+    var res = 100;
+    for (var i = 0; i < rates.length; i++) {
+      var t = String(rates[i].t).replace(/([+-]\d\d)(\d\d)$/, "$1:$2");
+      var s = new Date(t).getTime();
+      if (s <= now && now < s + 900000 && rates[i].price < 0) res = 0;
+    }
+    res;
+productionnominalmax: 9000 # W, your PV peak power

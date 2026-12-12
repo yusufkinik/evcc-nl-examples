@@ -1,0 +1,36 @@
+# Home Assistant automation: once a day set the evcc heat pump loadpoint's smartCostLimit (EUR/kWh)
+# to the cheapest-25 % price of the known prices (now .. end of tomorrow, Tibber quarter-hours).
+# Needs: Tibber integration (tibber.get_prices) and the evcc integration (number.<loadpoint>_smart_cost_limit).
+# 13:30 / 15:30 only run when tomorrow's prices are known (>= 100 quarters); on HA start always.
+# Fewer than 8 h of prices or less than 5 ct spread -> limit 0 (only negative prices boost).
+alias: evcc heat pump price limit cheapest 25%
+mode: single
+triggers:
+  - trigger: time
+    at: "13:30:00"
+  - trigger: time
+    at: "15:30:00"
+  - trigger: homeassistant
+    event: start
+actions:
+  - action: tibber.get_prices
+    data:
+      start: "{{ now().isoformat() }}"
+      end: "{{ (today_at('00:00') + timedelta(days=2)).isoformat() }}"
+    response_variable: p
+  - variables:
+      prices: "{% set lst = (p.prices.values() | list) %}{{ (lst[0] if lst else []) | map(attribute='price') | sort | list }}"
+  - condition: template
+    value_template: "{{ trigger.platform != 'time' or (prices | length) >= 100 }}"
+  - variables:
+      limit: >-
+        {% set v = prices %}{% set n = v | length %}
+        {% if n >= 32 and (v[-1] - v[0]) >= 0.05 %}{% set x = v[((n * 0.25) | int) - 1] %}
+        {{ (((x / 0.005) | round(0, 'ceil')) * 0.005) | round(3) }}{% else %}0.0{% endif %}
+  - condition: template
+    value_template: "{{ (states('number.evcc_heat_pump_smart_cost_limit') | float(-9) - limit | float(0)) | abs > 0.001 }}"
+  - action: number.set_value
+    target:
+      entity_id: number.evcc_heat_pump_smart_cost_limit  # adjust to your loadpoint
+    data:
+      value: "{{ limit }}"

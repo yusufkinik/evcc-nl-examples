@@ -1,0 +1,50 @@
+# evcc custom tariff: Tibber prices while known (today/tomorrow, quarter-hourly, all-in),
+# then EPEX Predictor (https://epexpredictor.batzill.com) estimates for up to ~48 h more.
+# Use the same YAML for both "grid" and "feedIn" (NL net metering until 2027-01-01).
+# Why: evcc's optimizer horizon = shortest of grid/feedIn/solar forecasts; Tibber alone gives only 12-36 h.
+#
+# Bare EPEX -> Tibber all-in (NL 2026): price * 1.21 + 0.12885  (VAT 21 %, energy tax 0.11085 incl. VAT,
+# Tibber fee 0.018). Verified against Tibber on 192 quarters (max error 0.0001 EUR).
+# >>> Update these constants every 1 January (energy tax changes) and for your own supplier. <<<
+# Replace <TIBBER_TOKEN> with your Tibber API token (developer.tibber.com). Multiple homes: adjust homes[0].
+interval: 1h
+forecast:
+  source: js
+  in:
+    - name: tibber
+      type: string
+      config:
+        source: http
+        uri: https://api.tibber.com/v1-beta/gql
+        method: POST
+        headers:
+          Authorization: Bearer <TIBBER_TOKEN>
+          Content-Type: application/json
+        body: '{"query":"{ viewer { homes { currentSubscription { priceInfo(resolution: QUARTER_HOURLY) { today { total startsAt } tomorrow { total startsAt } } } } } }"}'
+        timeout: 30s
+    - name: voorspelling
+      type: string
+      config:
+        source: http
+        uri: https://epexpredictor.batzill.com/prices?region=NL&unit=EUR_PER_KWH
+        timeout: 30s
+        cache: 1h
+  script: |
+    var Q = 900000;
+    var pi = JSON.parse(tibber).data.viewer.homes[0].currentSubscription.priceInfo;
+    var tib = (pi.today || []).concat(pi.tomorrow || []);
+    var out = [], last = 0, i, s;
+    for (i = 0; i < tib.length; i++) {
+      s = new Date(tib[i].startsAt).getTime();
+      if (isNaN(s)) continue;
+      out.push({ start: new Date(s).toISOString(), end: new Date(s + Q).toISOString(), value: tib[i].total });
+      if (s + Q > last) last = s + Q;
+    }
+    var pr = [];
+    try { pr = JSON.parse(voorspelling).prices || []; } catch (e) { pr = []; }
+    for (i = 0; i < pr.length; i++) {
+      s = new Date(pr[i].startsAt).getTime();
+      if (isNaN(s) || s < last) continue;
+      out.push({ start: new Date(s).toISOString(), end: new Date(s + Q).toISOString(), value: Math.round((pr[i].total * 1.21 + 0.12885) * 100000) / 100000, estimate: true });
+    }
+    JSON.stringify(out);
