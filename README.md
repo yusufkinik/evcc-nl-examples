@@ -8,6 +8,7 @@ Tested with evcc 0.320 (Dec 2026).
 |---|---|
 | `heatpump-luxtronik-sgready.yaml` | Heat pump as `sgready` charger via the Luxtronik Smart-Home-Interface (Modbus TCP): solar-surplus boost with power following the surplus, preheating/DHW boost in cheap blocks of ≥ 1 h, extra boost on negative prices, dim (heating −2 K, DHW block) in expensive hours, correct int32 energy counter. "Heating needed" is measured (24 h outdoor average < 12 °C and room < 23 °C), not calendar-based. |
 | `hems-dim-expensive-hours.yaml` | evcc custom HEMS: dims during the most expensive 25 % of the next 24 h (≥ 5 ct spread) and curtails PV on negative prices. Prices from epexprijzen.nl (no token). |
+| `pv-meter-solis-curtail.yaml` | Custom PV meter for a Solis S6 hybrid: on negative prices (HEMS `curtailedpercent` = 0) PV off + fixed grid import via Remote Dispatch, with watchdog and inverter failsafe. Not yet tested with a real negative price. |
 | `tariff-tibber-plus-epexpredictor.yaml` | Custom tariff: official Tibber prices while known, then EPEX Predictor estimates converted to all-in, so the optimizer gets up to ~48 h horizon. |
 | `home-assistant/automation-cheapest-25-limit.yaml` | Sets the heat pump loadpoint's `smartCostLimit` daily to the cheapest-25 % price. |
 

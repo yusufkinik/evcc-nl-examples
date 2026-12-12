@@ -1,0 +1,101 @@
+# Solis S6-EH3P hybrid inverter as evcc custom PV meter with "PV fully off + import from grid"
+# on negative prices (evcc >= 0.320). Driven by the HEMS curtailedpercent in hems-dim-expensive-hours.yaml.
+#   100 = normal (Remote Dispatch off)
+#   0   = Remote Dispatch ON with PV shutdown, hold 15 kW grid import (battery charges from grid),
+#         SOC 5-100 %, grid charging allowed, inverter failsafe 5 min. The watchdog re-sends every minute.
+# 15 kW = -1500 (x10 W) = 0xFFFF_FA24. Adjust to your grid connection (3x25 A: max ~16 kW) and battery.
+# PV power from the same register as the official Solis template (33057).
+# Replace <INVERTER_IP>. Status: configured, not yet triggered by a real negative price. Use at your own risk.
+type: custom
+power:
+  source: modbus
+  uri: <INVERTER_IP>:502
+  id: 1
+  register:
+    type: input
+    address: 33057 # Total DC output power (PV Power)
+    decode: uint32
+maxacpower: 9000 # W
+curtail:
+  source: watchdog
+  timeout: 120s
+  reset: [100]
+  set:
+    source: switch
+    switch:
+    - case: 100 # no curtailment: dispatch off
+      set:
+        source: sequence
+        set:
+        - source: const
+          value: 1 # dispatch mode back to 1
+          set:
+            source: modbus
+            uri: <INVERTER_IP>:502
+            id: 1
+            register:
+              address: 44105
+              type: writesingle
+              decode: uint16
+        - source: const
+          value: 1 # dispatch function back (PV on)
+          set:
+            source: modbus
+            uri: <INVERTER_IP>:502
+            id: 1
+            register:
+              address: 44108
+              type: writesingle
+              decode: uint16
+        - source: const
+          value: 0 # Remote Dispatch OFF
+          set:
+            source: modbus
+            uri: <INVERTER_IP>:502
+            id: 1
+            register:
+              address: 44100
+              type: writesingle
+              decode: uint16
+    default: # any curtailment < 100 %: PV off, import at fixed power
+      source: sequence
+      set:
+      - source: convert
+        convert: int2bytes
+        set:
+          source: const
+          value: "0x0001_0005_0000_FFFF_FFFF" # 44100-44104: dispatch ON, failsafe 5 min, no grid limits
+          set:
+            source: modbus
+            uri: <INVERTER_IP>:502
+            id: 1
+            register:
+              address: 44100
+              type: writemultiple
+              decode: bytes
+      - source: convert
+        convert: int2bytes
+        set:
+          source: const
+          value: "0x0003_FFFF_FA24_0012_0005_0064" # 44105-44110: mode 3 grid import 15 kW, function PV off + grid charging allowed, SOC 5-100 %
+          set:
+            source: modbus
+            uri: <INVERTER_IP>:502
+            id: 1
+            register:
+              address: 44105
+              type: writemultiple
+              decode: bytes
+curtailed:
+  source: map
+  values:
+    0: 100 # dispatch off = not curtailed
+    1: 0   # dispatch on = curtailed
+  get:
+    source: modbus
+    uri: <INVERTER_IP>:502
+    id: 1
+    register:
+      address: 44100 # Remote Dispatch master
+      type: holding
+      decode: uint16
